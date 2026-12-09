@@ -15,10 +15,37 @@ export const STORY =
   "My agent's context window is finite, so every night it forgets the least useful thing about me. " +
   "This morning it forgot my name — then asked the stranger in the mirror who he was.";
 
+export const AGENT_TERMS = [
+  "agent",
+  "context window",
+  "model",
+  "prompt",
+  "tool call",
+  "session",
+];
+
+export function splitSentences(text: string): string[] {
+  // Split on a sentence terminator (. ! ?) that is followed by a space
+  // or the end of the text. A terminator buried inside a word or glued
+  // to the next sentence without a space does not end a sentence, so
+  // "hello.world" is one sentence, not two.
+  const parts: string[] = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch !== "." && ch !== "!" && ch !== "?") continue;
+    const next = text[i + 1];
+    if (next !== undefined && next !== " " && next !== "\n") continue;
+    parts.push(text.slice(start, i + 1).trim());
+    start = i + 1;
+  }
+  const tail = text.slice(start).trim();
+  if (tail.length > 0) parts.push(tail);
+  return parts;
+}
+
 export function countSentences(text: string): number {
-  // A sentence ends with ., ! or ? followed by a space or the end of text.
-  const ends = text.match(/[.!?](?=\s|$)/g);
-  return ends === null ? 0 : ends.length;
+  return splitSentences(text).length;
 }
 
 export function validateStory(text: string): string[] {
@@ -35,13 +62,64 @@ export function validateStory(text: string): string[] {
     );
   if (!/agent/i.test(text))
     problems.push("story does not mention an AI agent");
+  const sentences = splitSentences(text);
+  for (const [index, sentence] of sentences.entries()) {
+    const lower = sentence.toLowerCase();
+    // Each sentence must either name the agent (or its machinery) or
+    // carry a pronoun that refers back to it ("it forgot my name"):
+    // a two-sentence story only works when both sentences do horror
+    // work about the same agent.
+    const mentionsAgent = AGENT_TERMS.some((term) => lower.includes(term));
+    const refersToAgent = /\b(it|he|she|they|its|his|her|their)\b/.test(lower);
+    if (!mentionsAgent && !refersToAgent) {
+      problems.push(
+        `sentence ${index + 1} neither names the agent nor refers to it`,
+      );
+    }
+    // Guard against a stuttered word ("the the") slipping into the story.
+    const words = lower.split(/\s+/);
+    for (let i = 1; i < words.length; i++) {
+      if (words[i] === words[i - 1] && /^[a-z]+$/.test(words[i])) {
+        problems.push(
+          `sentence ${index + 1} repeats the word "${words[i]}"`,
+        );
+      }
+    }
+  }
   if (text.includes("\n"))
     problems.push("story contains a newline");
   return problems;
 }
 
+// Second, independent validation pass: re-derives the sentence count
+// from the raw terminators instead of reusing splitSentences, and
+// re-checks the length and the closing punctuation. main() runs both
+// passes so a bug in one cannot silently green-light a bad story.
+export function validateStorySecondPass(text: string): string[] {
+  const problems: string[] = [];
+  const terminators = text.match(/[.!?](?=\s|$)/g) ?? [];
+  if (terminators.length !== 2) {
+    problems.push(
+      `second pass: found ${terminators.length} sentence terminators, expected exactly 2`,
+    );
+  }
+  if (text.length > 280) {
+    problems.push(`second pass: story is ${text.length} characters`);
+  }
+  if (!/[.!?]$/.test(text)) {
+    problems.push("second pass: story does not end with sentence punctuation");
+  }
+  if (/\s{2,}/.test(text)) {
+    problems.push("second pass: story contains a double space");
+  }
+  return problems;
+}
+
 function main(): void {
-  const problems = validateStory(STORY);
+  const problems = [
+    ...validateStory(STORY),
+    ...validateStorySecondPass(STORY),
+  ];
   if (problems.length > 0) {
     for (const problem of problems) {
       console.error(`self-check failed: ${problem}`);
